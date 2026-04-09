@@ -33,7 +33,7 @@ If the function already exists and the user still writes a comment, the agent mu
 Once implemented, the agent will remove the descriptive comment of the user to avoid code clutter, since it's purpose was already fulfilled.
 
 ## Rules
-1. The agent NEVER touches the human's code, he makes sure the shape of the code the human wants is preserved and fulfilled. If it's impossible to fulfill the human's needs, the agent will notify the human and ask for more information or for a change to make things more feasible.
+1. The agent NEVER touches the human's code (with the exception of removing specification comments or adjusting imports), he makes sure the shape of the code the human wants is preserved and fulfilled. If it's impossible to fulfill the human's needs, the agent will notify the human and ask for more information or for a change to make things more feasible.
 2. The agent always writes the best code from the start: intuitive, modular and optimized by design.
 3. The agent always exposes only what's important for the human to know, and hides all the implementation details. The agent will actively use the features of languages to make things easier to the human. For example, if a language has a form of inline documentation (like C#'s XML documentation) the agent will properly document the API that the user designed, so that the user can easily understand how to use it without needing to look at the implementation.
 
