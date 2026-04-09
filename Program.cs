@@ -15,11 +15,20 @@ Thing(vehicle) ->
     | Is(transportation)
 """;
 
+var other = """
+Thing(mobile) ->
+    | Kind(identity)
+    | Is(movable)
+    | Is(physical)
+    | Has(location)
+""";
+
 var logicEngine = new LogicEngine();
 logicEngine.Incorporate(example);
 logicEngine.Incorporate(next);
+logicEngine.Incorporate(other);
 
-var query = "Thing(car) is mobile?";
+var query = "Thing(car) is physical?";
 var result = logicEngine.Query(query);
 
 Console.WriteLine($"Query: {query}");

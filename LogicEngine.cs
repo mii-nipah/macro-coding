@@ -35,14 +35,7 @@ public sealed class LogicEngine
     public bool Query(string query)
     {
         QueryStatement parsedQuery = LogicParser.ParseQuery(query);
-        string key = LogicText.CreateKey(parsedQuery.Subject);
-
-        if (!knowledgeBase.TryGetValue(key, out EntityKnowledge? entity))
-        {
-            return false;
-        }
-
-        return new LogicMatcher(entity).Matches(parsedQuery);
+        return new LogicMatcher(knowledgeBase).Matches(parsedQuery);
     }
 }
 
@@ -60,34 +53,99 @@ internal sealed class EntityKnowledge(PredicateTerm head)
     }
 }
 
-internal sealed class LogicMatcher(EntityKnowledge entity)
+internal sealed class LogicMatcher(IReadOnlyDictionary<string, EntityKnowledge> knowledgeBase)
 {
     public bool Matches(QueryStatement query)
     {
-        string[] targetPredicates = RelationMap.Resolve(query.Relation);
-        List<string> candidates = [];
+        string key = LogicText.CreateKey(query.Subject);
 
-        for (int index = 0; index < entity.Assertions.Count; index++)
+        if (!knowledgeBase.TryGetValue(key, out EntityKnowledge? entity))
         {
-            Assertion assertion = entity.Assertions[index];
-
-            if (!targetPredicates.Contains(LogicText.Normalize(assertion.Term.Name), StringComparer.Ordinal))
-            {
-                continue;
-            }
-
-            if (!IsAssertionSatisfied(index, []))
-            {
-                continue;
-            }
-
-            candidates.Add(assertion.Term.Value);
+            return false;
         }
 
-        return LogicText.ContainsEquivalent(candidates, query.Target);
+        return MatchesEntity(entity, query.Relation, query.Target, []);
     }
 
-    private bool IsAssertionSatisfied(int index, HashSet<int> evaluationStack)
+    private bool MatchesEntity(EntityKnowledge entity, string relation, string target, HashSet<string> visitedEntities)
+    {
+        string entityKey = LogicText.CreateKey(entity.Head);
+
+        if (!visitedEntities.Add(entityKey))
+        {
+            return false;
+        }
+
+        try
+        {
+            string[] targetPredicates = RelationMap.Resolve(relation);
+
+            for (int index = 0; index < entity.Assertions.Count; index++)
+            {
+                Assertion assertion = entity.Assertions[index];
+
+                if (!targetPredicates.Contains(LogicText.Normalize(assertion.Term.Name), StringComparer.Ordinal))
+                {
+                    continue;
+                }
+
+                if (!IsAssertionSatisfied(entity, index, []))
+                {
+                    continue;
+                }
+
+                if (LogicText.AreEquivalent(assertion.Term.Value, target))
+                {
+                    return true;
+                }
+
+                foreach (EntityKnowledge relatedEntity in GetRelatedEntities(entity, assertion))
+                {
+                    if (MatchesEntity(relatedEntity, relation, target, visitedEntities))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+        finally
+        {
+            visitedEntities.Remove(entityKey);
+        }
+    }
+
+    private IEnumerable<EntityKnowledge> GetRelatedEntities(EntityKnowledge entity, Assertion assertion)
+    {
+        List<EntityKnowledge> relatedEntities = [];
+        HashSet<string> yieldedKeys = [];
+        string currentEntityKey = LogicText.CreateKey(entity.Head);
+
+        if (RelationMap.IsClassification(assertion.Term.Name))
+        {
+            PredicateTerm sameHeadReference = new(entity.Head.Name, assertion.Term.Value);
+            string sameHeadKey = LogicText.CreateKey(sameHeadReference);
+
+            if (sameHeadKey != currentEntityKey && yieldedKeys.Add(sameHeadKey) &&
+                knowledgeBase.TryGetValue(sameHeadKey, out EntityKnowledge? sameHeadEntity))
+            {
+                relatedEntities.Add(sameHeadEntity);
+            }
+        }
+
+        string termKey = LogicText.CreateKey(assertion.Term);
+
+        if (termKey != currentEntityKey && yieldedKeys.Add(termKey) &&
+            knowledgeBase.TryGetValue(termKey, out EntityKnowledge? termEntity))
+        {
+            relatedEntities.Add(termEntity);
+        }
+
+        return relatedEntities;
+    }
+
+    private bool IsAssertionSatisfied(EntityKnowledge entity, int index, HashSet<int> evaluationStack)
     {
         if (!evaluationStack.Add(index))
         {
@@ -97,7 +155,7 @@ internal sealed class LogicMatcher(EntityKnowledge entity)
         try
         {
             Assertion assertion = entity.Assertions[index];
-            return assertion.Condition is null || EvaluateCondition(assertion.Condition, evaluationStack);
+            return assertion.Condition is null || EvaluateCondition(entity, assertion.Condition, evaluationStack);
         }
         finally
         {
@@ -105,19 +163,19 @@ internal sealed class LogicMatcher(EntityKnowledge entity)
         }
     }
 
-    private bool EvaluateCondition(Condition condition, HashSet<int> evaluationStack)
+    private bool EvaluateCondition(EntityKnowledge entity, Condition condition, HashSet<int> evaluationStack)
     {
         return condition switch
         {
-            PredicateCondition predicate => HasSatisfiedTerm(predicate.Term, evaluationStack),
-            NotCondition negated => !EvaluateCondition(negated.Inner, evaluationStack),
+            PredicateCondition predicate => HasSatisfiedTerm(entity, predicate.Term, evaluationStack),
+            NotCondition negated => !EvaluateCondition(entity, negated.Inner, evaluationStack),
             ComparisonCondition comparison =>
-                HasSatisfiedTerm(comparison.Left, evaluationStack) && EvaluateCondition(comparison.Right, evaluationStack),
+                HasSatisfiedTerm(entity, comparison.Left, evaluationStack) && EvaluateCondition(entity, comparison.Right, evaluationStack),
             _ => false
         };
     }
 
-    private bool HasSatisfiedTerm(PredicateTerm term, HashSet<int> evaluationStack)
+    private bool HasSatisfiedTerm(EntityKnowledge entity, PredicateTerm term, HashSet<int> evaluationStack)
     {
         for (int index = 0; index < entity.Assertions.Count; index++)
         {
@@ -128,7 +186,7 @@ internal sealed class LogicMatcher(EntityKnowledge entity)
                 continue;
             }
 
-            if (IsAssertionSatisfied(index, evaluationStack))
+            if (IsAssertionSatisfied(entity, index, evaluationStack))
             {
                 return true;
             }
@@ -148,6 +206,11 @@ internal static class RelationMap
             "has" => ["has", "property"],
             _ => [LogicText.Normalize(relation)]
         };
+    }
+
+    public static bool IsClassification(string relation)
+    {
+        return LogicText.Normalize(relation) is "is" or "kind";
     }
 }
 
@@ -413,6 +476,11 @@ internal static class LogicParser
 
 internal static class LogicText
 {
+    public static bool AreEquivalent(string left, string right)
+    {
+        return ContainsEquivalent([left], right);
+    }
+
     public static string Normalize(string value)
     {
         if (string.IsNullOrWhiteSpace(value))
@@ -459,8 +527,8 @@ internal static class LogicText
                 return true;
             }
 
-            int distance = LevenshteinDistance(normalizedTarget, normalizedCandidate);
-            int maxDistance = normalizedTarget.Length <= 4 ? 1 : 2;
+            int distance = TypoDistance(normalizedTarget, normalizedCandidate);
+            int maxDistance = Math.Min(normalizedTarget.Length, normalizedCandidate.Length) >= 5 ? 1 : 0;
 
             if (distance > maxDistance)
             {
@@ -484,7 +552,7 @@ internal static class LogicText
         return bestDistance != int.MaxValue && !ambiguous;
     }
 
-    private static int LevenshteinDistance(string left, string right)
+    private static int TypoDistance(string left, string right)
     {
         if (left.Length == 0)
         {
@@ -496,30 +564,39 @@ internal static class LogicText
             return left.Length;
         }
 
-        int[] previous = new int[right.Length + 1];
-        int[] current = new int[right.Length + 1];
+        int[,] distances = new int[left.Length + 1, right.Length + 1];
 
-        for (int index = 0; index <= right.Length; index++)
+        for (int leftIndex = 0; leftIndex <= left.Length; leftIndex++)
         {
-            previous[index] = index;
+            distances[leftIndex, 0] = leftIndex;
+        }
+
+        for (int rightIndex = 0; rightIndex <= right.Length; rightIndex++)
+        {
+            distances[0, rightIndex] = rightIndex;
         }
 
         for (int leftIndex = 1; leftIndex <= left.Length; leftIndex++)
         {
-            current[0] = leftIndex;
-
             for (int rightIndex = 1; rightIndex <= right.Length; rightIndex++)
             {
                 int cost = left[leftIndex - 1] == right[rightIndex - 1] ? 0 : 1;
-                current[rightIndex] = Math.Min(
-                    Math.Min(current[rightIndex - 1] + 1, previous[rightIndex] + 1),
-                    previous[rightIndex - 1] + cost);
-            }
+                int distance = Math.Min(
+                    Math.Min(distances[leftIndex - 1, rightIndex] + 1, distances[leftIndex, rightIndex - 1] + 1),
+                    distances[leftIndex - 1, rightIndex - 1] + cost);
 
-            (previous, current) = (current, previous);
+                if (leftIndex > 1 && rightIndex > 1 &&
+                    left[leftIndex - 1] == right[rightIndex - 2] &&
+                    left[leftIndex - 2] == right[rightIndex - 1])
+                {
+                    distance = Math.Min(distance, distances[leftIndex - 2, rightIndex - 2] + 1);
+                }
+
+                distances[leftIndex, rightIndex] = distance;
+            }
         }
 
-        return previous[right.Length];
+        return distances[left.Length, right.Length];
     }
 }
 
